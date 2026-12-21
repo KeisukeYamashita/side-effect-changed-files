@@ -3,17 +3,26 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
-    "rootDir": "./src",
+    "rootDir": ".",
     "moduleResolution": "NodeNext",
-    "baseUrl": "./",
     "sourceMap": true,
-    "outDir": "./dist",
+    "inlineSources": true,
+    "outDir": "./.build",
     "noImplicitAny": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "strict": true,
     "skipLibCheck": true,
-    "newLine": "lf"
+    "newLine": "lf",
+    "types": [
+      "node",
+      "jest"
+    ],
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": true
   },
-  "exclude": ["./dist", "./node_modules", "./__tests__", "./coverage"]
+  "include": [
+    "src",
+    "__tests__"
+  ]
 }

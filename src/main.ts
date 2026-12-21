@@ -1,10 +1,10 @@
 import * as fs from "node:fs/promises";
 import * as core from "@actions/core";
 import YAML from "yaml";
-import type { Config } from "./config";
-import { generateTerraformMapping } from "./generators/terraform";
-import { map } from "./map";
-import * as util from "./util";
+import type { Config } from "./config.ts";
+import { generateTerraformMapping } from "./generators/terraform.ts";
+import { map } from "./map.ts";
+import * as util from "./util.ts";
 
 /**
  * The main function for the action.
@@ -13,8 +13,10 @@ import * as util from "./util";
  */
 export async function run(): Promise<void> {
 	try {
+		const debug = core.isDebug();
 		const autoInput = core.getInput("auto", { required: false });
 		const auto = autoInput ? assertAuto(autoInput) : undefined;
+		const mapping = core.getInput("mapping", { required: false });
 
 		const config: Config = {
 			bypass: util.getMultilineInput("bypass", { required: false }),
@@ -25,22 +27,26 @@ export async function run(): Promise<void> {
 			),
 			escape_json: core.getInput("escape_json", { required: true }) === "true",
 			files: util.getMultilineInput("files", { required: false }),
-			filters: util.getMultilineInput("filters", { required: false }),
+			filters: util
+				.getMultilineInput("filters", { required: false })
+				?.filter(Boolean),
 			include: core.getInput("include", { required: false }) === "true",
 			json:
 				core.getInput("json", { required: true }) === "true" ||
 				core.getInput("matrix", { required: true }) === "true",
-			mapping: YAML.parse(core.getInput("mapping", { required: false })),
+			mapping: mapping ? YAML.parse(mapping) : undefined,
 			mapping_file: core.getInput("mapping_file", { required: false }),
 			merge: core.getInput("merge", { required: true }) === "true",
 			auto,
 		};
 
-		core.debug(`Input changes: ${JSON.stringify(config.files)}`);
+		if (debug) core.debug(`Input changes: ${JSON.stringify(config.files)}`);
 
 		if (config.auto === "terraform") {
 			core.debug("Generating terraform mapping...");
-			const generated = await generateTerraformMapping();
+			const generated = await generateTerraformMapping({
+				targets: debug ? undefined : config.files,
+			});
 			config.mapping = {
 				...config.mapping,
 				...generated,
@@ -50,7 +56,7 @@ export async function run(): Promise<void> {
 		if (config.mapping_file) {
 			core.debug(`Reading mapping file: ${config.mapping_file}`);
 			const file = await readMappingFile(config.mapping_file, config.auto);
-			if (file !== undefined) {
+			if (file) {
 				config.mapping = {
 					...config.mapping,
 					...YAML.parse(file),
@@ -65,12 +71,10 @@ export async function run(): Promise<void> {
 			return;
 		}
 
-		core.debug(`Mapping: ${JSON.stringify(config.mapping)}`);
-		await map("files", config.files, config.mapping, {
-			...config,
-		});
+		if (debug) core.debug(`Mapping: ${JSON.stringify(config.mapping)}`);
+		await map("files", config.files, config.mapping, config);
 	} catch (error) {
-		if (error instanceof Error) core.setFailed(error.message);
+		core.setFailed(error instanceof Error ? error.message : String(error));
 	}
 }
 

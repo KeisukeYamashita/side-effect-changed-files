@@ -42,3 +42,15 @@ export function setOutput(
 
 	core.setOutput("changed", value.length > 0);
 }
+
+/** Limit outstanding filesystem work and yield results in input order. */
+export async function* inBatches<T, U>(
+	items: T[],
+	limit: number,
+	processItem: (item: T) => Promise<U>,
+): AsyncGenerator<U> {
+	for (let i = 0; i < items.length; i += limit) {
+		const batch = items.slice(i, i + limit);
+		yield* await Promise.all(batch.map(processItem));
+	}
+}

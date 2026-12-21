@@ -1,0 +1,12 @@
+diff --git a/package.json b/package.json
+index 01f93cd7fa41b3f17f39b442c76f750b5f8dc316..e69f43731087ba2c6ff1e86cd6b10afa47cc81ad 100644
+--- a/package.json
++++ b/package.json
+@@ -10,6 +10,7 @@
+   "homepage": "https://github.com/actions/toolkit/tree/main/packages/core",
+   "license": "MIT",
+   "type": "module",
++  "sideEffects": false,
+   "main": "lib/core.js",
+   "types": "lib/core.d.ts",
+   "exports": {
