@@ -30,7 +30,7 @@ inputs:
     required: true
 
   filters:
-    description: Filter the results with glob pattern.
+    description: Filter file paths before directory conversion. Prefix a glob with ! to exclude matches.
     required: false
 
   include:

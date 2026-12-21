@@ -64,7 +64,7 @@ jobs:
 | `dir_names` | Output unique changed directories instead of filenames. For example, if `terraform/modules/main.tf` matched as a result of the mapping, `terraform/module` will be output.  | No | `false` | `true` |
 | `escape_json` | Escape JSON special characters. | No | `false` | `true` |
 | `files` | Changed files. It can be in multiline. See the following section for details. | No | `[]` | `terraform/modules/main.tf terraform/modules/variable.tf` |
-| `filters` | Filters the matched files. It can be in multiline. See the following section for details. | No | `[]` | `!terraform/modules/ignore.tf` |
+| `filters` | Filters mapped, bypassed and merged files before `dir_names` converts them to directories. Use one glob per line and prefix exclusions with `!`. | No | `[]` | `!terraform/modules/ignore.tf` |
 | `include` | Include the mapping target to the glob pattern. | No | `false` | `true` |
 | `json` | Output as JSON format. It is compatible with [tj-actions/changed-files](https://github.com/tj-actions/changed-files) outputs with `json` enabled. | No | `false` | `true` |
 | `mapping` | YAML formatted mapping to match changed files. | No (when `auto` is set) | | See the examples |

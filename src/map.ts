@@ -1,9 +1,10 @@
+import * as path from "node:path";
 import * as core from "@actions/core";
 import fg from "fast-glob";
 import micromatch from "micromatch";
-import type { Kind } from "./util";
-import * as util from "./util";
-import * as path from "node:path";
+import { makeTargetMatcher } from "./matcher.ts";
+import type { Kind } from "./util.ts";
+import * as util from "./util.ts";
 
 export type MapArgs = {
 	/**
@@ -30,6 +31,9 @@ export type MapArgs = {
 	/**
 	 * Filter glob patterns.
 	 */
+	filters?: string[];
+
+	/** Backwards-compatible name for direct map() callers. */
 	filter?: string[];
 
 	/**
@@ -52,6 +56,42 @@ export type MapArgs = {
 	json?: boolean;
 };
 
+// A mapping only needs to know whether at least one changed file matched.
+// Negation and re-inclusion depend on pattern order, so leave them to micromatch.
+function makeRuleMatcher(targets: string[], debug: boolean, include = false) {
+	const matches = makeTargetMatcher(targets);
+	const ordered = new Map<string, boolean>();
+	return (patterns: string[]) => {
+		if (
+			debug ||
+			!Array.isArray(patterns) ||
+			patterns.some((p) => typeof p !== "string")
+		) {
+			const files = micromatch(targets, patterns);
+			if (debug) core.debug(`Micromatch-ed: ${JSON.stringify(files)}`);
+			return files.length > 0;
+		}
+		if (patterns.some((p) => p.includes("!"))) {
+			// With include each list ends in a unique key and cannot be reused.
+			if (include) return micromatch(targets, patterns).length > 0;
+			const key = JSON.stringify(patterns);
+			let found = ordered.get(key);
+			if (found === undefined) {
+				found = micromatch(targets, patterns).length > 0;
+				ordered.set(key, found);
+			}
+			return found;
+		}
+
+		// Still compile later patterns so invalid globs fail even after a hit.
+		let hit = false;
+		for (const pattern of patterns) {
+			if (matches(pattern)) hit = true;
+		}
+		return hit;
+	};
+}
+
 /**
  * Map processes the mapping and the input and output of the data.
  */
@@ -63,67 +103,60 @@ export async function map(
 ): Promise<string[]> {
 	let results: string[] = [];
 
+	const debug = core.isDebug();
+	const matches = makeRuleMatcher(targets, debug, args?.include);
 	core.startGroup(`Mapping files for ${kind}...`);
-	core.debug(`Arguments: ${JSON.stringify(args)}`);
+	if (debug) core.debug(`Arguments: ${JSON.stringify(args)}`);
 
 	if (args?.bypass?.length) {
-		const files = micromatch(targets, args.bypass);
-		core.debug(
-			`Bypassed ${JSON.stringify(files)} with ${JSON.stringify(args.bypass)}`,
-		);
-		results.push(...files);
+		results = micromatch(targets, args.bypass);
+		if (debug)
+			core.debug(
+				`Bypassed ${JSON.stringify(results)} with ${JSON.stringify(args.bypass)}`,
+			);
 	}
 
-	for (const [key, globs] of Object.entries(mapping)) {
-		core.startGroup(`For ${key} with condition ${JSON.stringify(globs)}`);
+	const keys: string[] = [];
+	// Preserve shared lists from YAML aliases without modifying the caller's rules.
+	const rules = args?.include ? structuredClone(mapping) : mapping;
+	for (const [key, globs] of Object.entries(rules)) {
+		if (debug) core.debug(`For ${key} with condition ${JSON.stringify(globs)}`);
+		if (args?.include) globs.push(key);
+		if (matches(globs)) keys.push(key);
+	}
 
-		const gs = globs;
-		if (args?.include) {
-			core.debug(`Include ${key} to match the inputs.`);
-			gs.push(key);
-		}
-
-		const files = micromatch(targets, globs);
-		core.debug(`Micromatch-ed: ${JSON.stringify(files)}`);
-
-		if (files.length) {
-			const result = await fg.glob(key);
-
-			core.debug(`Globbed: ${JSON.stringify(result)}`);
-			core.info(`Found ${JSON.stringify(result)}`);
-			results.push(...result);
-		}
-
-		core.endGroup();
+	// Glob each key separately. Combining patterns would deduplicate overlaps.
+	for await (const files of util.inBatches(keys, 8, (key) => fg.glob(key))) {
+		core.info(`Found ${JSON.stringify(files)}`);
+		for (const file of files) results.push(file);
 	}
 
 	if (args?.merge) {
-		core.debug("Merging with existing inputs...");
-		results.push(...targets);
+		for (const file of targets) results.push(file);
 	}
 
-	if (args?.filter?.length) {
-		core.debug(
-			`Filtering results ${JSON.stringify(results)} with filter ${JSON.stringify(args.filter)}`,
-		);
-		results = micromatch(results, args.filter);
-		core.debug(`Filtered: ${JSON.stringify(results)}`);
+	const filters = args?.filters ?? args?.filter;
+	if (filters?.length) {
+		if (debug)
+			core.debug(
+				`Filtering results ${JSON.stringify(results)} with filter ${JSON.stringify(filters)}`,
+			);
+		results = micromatch(results, filters);
+		if (debug) core.debug(`Filtered: ${JSON.stringify(results)}`);
 	}
 
 	if (args?.dirNames) {
-		results = results.map((f) => path.dirname(f));
-
-		// Only applies if dir_names is true.
-		// Ref: https://github.com/tj-actions/changed-files/blob/62f4729b5df35e6e0e01265fa70a82ccaf196b4b/src/changedFiles.ts#L316
-		if (args?.dirNamesMaxDepth && args.dirNamesMaxDepth >= 0) {
-			results = results.map((f) =>
-				f
-					.split(path.sep)
-					.slice(0, args.dirNamesMaxDepth ?? f.split(path.sep).length)
-					.join(path.sep),
+		const depth = args.dirNamesMaxDepth;
+		const dirs = new Set<string>();
+		for (const file of results) {
+			const dir = path.dirname(file);
+			dirs.add(
+				depth && depth > 0
+					? dir.split(path.sep).slice(0, depth).join(path.sep)
+					: dir,
 			);
 		}
-		results = Array.from(new Set(results)); // Remove duplications
+		results = [...dirs];
 	}
 
 	core.info(`Result: ${JSON.stringify(results)}`);

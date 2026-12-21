@@ -1,7 +1,10 @@
-import * as fs from "node:fs/promises";
+import { readFile } from "node:fs";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import * as core from "@actions/core";
 import fg from "fast-glob";
+import { makeTargetMatcher } from "../matcher.ts";
+import { inBatches } from "../util.ts";
 
 export type GenerateTerraformMappingArgs = {
 	/**
@@ -13,6 +16,9 @@ export type GenerateTerraformMappingArgs = {
 	 * Glob patterns of `.tf` files to exclude from the scan.
 	 */
 	ignore?: string[];
+
+	/** If supplied, reduce remote groups to equivalent rules for these changes only. */
+	targets?: string[];
 
 	/**
 	 * Identity of the repository being scanned, used to detect self-referencing
@@ -38,6 +44,8 @@ export type SelfRepo = {
 };
 
 const DEFAULT_IGNORE = ["**/.terraform/**", "**/node_modules/**"];
+// The callback-based reader has less overhead for batches of small files.
+const readFileAsync = promisify(readFile);
 
 /**
  * Generates a mapping for terraform module usage.
@@ -52,7 +60,7 @@ const DEFAULT_IGNORE = ["**/.terraform/**", "**/node_modules/**"];
  *     "<consumer-dir>/**\/*.tf": ["<module-dir>/**\/*.tf", ...]
  *   }
  *
- * Non-local module sources (registry, git, http, ...) and sources resolving
+ * Remote sources link consumers of the same source. Local sources resolving
  * outside `workingDir` are skipped.
  */
 export async function generateTerraformMapping(
@@ -83,19 +91,26 @@ export async function generateTerraformMapping(
 	// becomes an equivalence class: changing one consumer in the group triggers
 	// the others. The source string is the identity, so different `?ref=`
 	// values are intentionally not grouped together.
-	const remoteGroups: Record<string, Set<string>> = {};
+	const remoteGroups: Record<string, Set<string>> = Object.create(null);
 
-	for (const rel of tfFiles) {
+	// Parse each file as soon as it is read so the batch retains only sources.
+	async function readSources(rel: string) {
 		const abs = path.join(workingDir, rel);
 		let content: string;
 		try {
-			content = await fs.readFile(abs, "utf-8");
+			content = await readFileAsync(abs, "utf-8");
 		} catch (err) {
 			core.warning(`Failed to read ${rel}: ${(err as Error).message}`);
-			continue;
+			return { rel, abs, sources: [] };
 		}
+		return { rel, abs, sources: extractModuleSources(content) };
+	}
 
-		const sources = extractModuleSources(content);
+	for await (const { rel, abs, sources } of inBatches(
+		tfFiles,
+		16,
+		readSources,
+	)) {
 		if (sources.length === 0) continue;
 
 		const consumerDir = path.dirname(rel);
@@ -129,16 +144,28 @@ export async function generateTerraformMapping(
 		}
 	}
 
+	// Negated globs can interact with other rules on the same consumer. Keep
+	// the full mapping if any consumer or local module could introduce one.
+	const targets = args?.targets;
+	const matches =
+		targets &&
+		!tfFiles.some((file) => file.includes("!")) &&
+		!Object.values(mapping).some((globs) =>
+			[...globs].some((g) => g.includes("!")),
+		) &&
+		makeTargetMatcher(targets);
 	for (const [source, members] of Object.entries(remoteGroups)) {
 		if (members.size < 2) continue;
 		core.debug(
 			`Terraform generator: ${members.size} consumers share remote source ${source}`,
 		);
-		const all = Array.from(members);
-		for (const self of all) {
-			for (const other of all) {
-				if (other === self) continue;
-				addEdge(mapping, self, other);
+		const triggers =
+			matches && members.size > 2 ? changedMembers(members, matches) : members;
+		for (const self of members) {
+			// Keep even unmatched keys so inline mappings are still overridden.
+			mapping[self] ??= new Set();
+			for (const other of triggers) {
+				if (other !== self) mapping[self].add(other);
 			}
 		}
 	}
@@ -150,13 +177,18 @@ export async function generateTerraformMapping(
 	return result;
 }
 
-function addEdge(
-	mapping: Record<string, Set<string>>,
-	key: string,
-	value: string,
-): void {
-	if (!mapping[key]) mapping[key] = new Set();
-	mapping[key].add(value);
+// Each consumer needs one matching peer other than itself. Two distinct
+// matches cover the whole group without building every pair of consumers.
+function changedMembers(
+	members: Set<string>,
+	matches: (glob: string) => boolean,
+): string[] {
+	const changed: string[] = [];
+	for (const glob of members) {
+		if (matches(glob)) changed.push(glob);
+		if (changed.length === 2) break;
+	}
+	return changed;
 }
 
 /**
@@ -169,7 +201,8 @@ function addLocalEdge(
 ): void {
 	const moduleGlob = toTfGlob(moduleRel);
 	if (moduleGlob === consumerGlob) return;
-	addEdge(mapping, consumerGlob, moduleGlob);
+	mapping[consumerGlob] ??= new Set();
+	mapping[consumerGlob].add(moduleGlob);
 }
 
 /**
@@ -196,7 +229,7 @@ function resolveLocalSubpath(
  */
 function readSelfRepoFromEnv(): SelfRepo | undefined {
 	const slug = process.env.GITHUB_REPOSITORY?.trim();
-	if (!slug || !slug.includes("/")) return undefined;
+	if (!slug?.includes("/")) return undefined;
 	const host = parseServerHost(process.env.GITHUB_SERVER_URL);
 	if (!host) return undefined;
 	return { host, slug: slug.replace(/\.git$/, "") };
@@ -318,6 +351,8 @@ function isLocalSource(source: string): boolean {
  * `providers { ... }`) are handled correctly.
  */
 export function extractModuleSources(content: string): string[] {
+	// A block comment can split a keyword when comments are stripped.
+	if (!content.includes("module") && !content.includes("/*")) return [];
 	const cleaned = stripComments(content);
 	const sources: string[] = [];
 	const moduleStart = /\bmodule\s+"[^"]+"\s*\{/g;
@@ -419,45 +454,32 @@ function extractTopLevelSource(block: string): string | undefined {
  * Strings are preserved.
  */
 export function stripComments(s: string): string {
+	// Copy only spans between comments. Most files can reuse the input string.
+	let start = 0;
 	let out = "";
-	let i = 0;
 	let inString = false;
-	while (i < s.length) {
+	for (let i = 0; i < s.length; i++) {
 		const ch = s[i];
 		if (inString) {
-			out += ch;
-			if (ch === "\\" && i + 1 < s.length) {
-				out += s[i + 1];
-				i += 2;
-				continue;
-			}
-			if (ch === '"') inString = false;
-			i++;
+			if (ch === "\\") i++;
+			else if (ch === '"') inString = false;
 			continue;
 		}
 		if (ch === '"') {
 			inString = true;
-			out += ch;
-			i++;
-			continue;
-		}
-		if (ch === "/" && s[i + 1] === "*") {
+		} else if (ch === "/" && s[i + 1] === "*") {
+			out += s.slice(start, i);
 			const end = s.indexOf("*/", i + 2);
-			i = end === -1 ? s.length : end + 2;
-			continue;
+			if (end === -1) return out;
+			start = end + 2;
+			i = start - 1;
+		} else if (ch === "#" || (ch === "/" && s[i + 1] === "/")) {
+			out += s.slice(start, i);
+			const newline = s.indexOf("\n", i + 1);
+			if (newline === -1) return out;
+			start = newline;
+			i = newline;
 		}
-		if (ch === "/" && s[i + 1] === "/") {
-			const nl = s.indexOf("\n", i + 2);
-			i = nl === -1 ? s.length : nl;
-			continue;
-		}
-		if (ch === "#") {
-			const nl = s.indexOf("\n", i + 1);
-			i = nl === -1 ? s.length : nl;
-			continue;
-		}
-		out += ch;
-		i++;
 	}
-	return out;
+	return start === 0 ? s : out + s.slice(start);
 }

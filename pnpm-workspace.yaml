@@ -1,0 +1,12 @@
+allowBuilds:
+  '@biomejs/biome': true
+  '@parcel/watcher': false
+
+# Jest and its coverage tooling still request deprecated glob versions.
+overrides:
+  'glob@10 || 13': ^15.0.9
+  'test-exclude>minimatch': ^11.0.19
+
+# Let ncc omit unused OIDC, HTTP and platform modules on startup.
+patchedDependencies:
+  '@actions/core@3.0.1': patches/@actions__core@3.0.1.patch
