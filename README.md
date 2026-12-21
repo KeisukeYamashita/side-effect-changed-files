@@ -36,7 +36,7 @@ jobs:
 
       - name: Get changed files
         id: changed-files
-        uses: KeisukeYamashita/side-effect-changed-files@v1
+        uses: KeisukeYamashita/side-effect-changed-files@v5
         with: 
           files: ${{ steps.raw-changed-files.outputs.files }}
           mapping: |
@@ -91,7 +91,7 @@ Some fields support multiline.
 
       - name: Get changed files
         id: changed-files
-        uses: KeisukeYamashita/side-effect-changed-files@v1
+        uses: KeisukeYamashita/side-effect-changed-files@v5
         with: 
           files: |
             ${{ steps.rust-changes.outputs.files }}
@@ -128,7 +128,7 @@ tf files to appear in the output.
 
 - name: Detect impacted Terraform stacks
   id: changed-files
-  uses: KeisukeYamashita/side-effect-changed-files@v1
+  uses: KeisukeYamashita/side-effect-changed-files@v5
   with:
     files: ${{ steps.raw-changed-files.outputs.all_changed_files }}
     auto: terraform
