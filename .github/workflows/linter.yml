@@ -31,7 +31,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - uses: mongolyy/reviewdog-action-biome@v2.14.0
+      - uses: mongolyy/reviewdog-action-biome@v2.15.0
         with:
           biome_flags: src/
           reporter: github-pr-review
